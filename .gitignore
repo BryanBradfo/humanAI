@@ -1,0 +1,20 @@
+# Dossiers générés
+__pycache__/
+faiss_index/
+
+# Environnements virtuels
+/rag_env/
+/rag_gpu_env/
+.venv/
+venv/
+
+# Fichiers de données volumineux (optionnel, mais bonne pratique)
+# Si vos PDF sont très gros, vous ne voulez pas les mettre sur GitHub
+# Pour l'instant on le commente pour inclure votre premier PDF
+# *.pdf
+
+# Fichiers système
+.DS_Store
+
+# Fichiers Streamlit
+.streamlit/
