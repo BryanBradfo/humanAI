@@ -1,121 +1,91 @@
-# chatbot_rag.py
-
 import os
-from langchain_ollama.llms import OllamaLLM
-from langchain_ollama.embeddings import OllamaEmbeddings
+import shutil
+import streamlit as st
+import re
 from langchain_community.document_loaders import PyPDFLoader
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_community.vectorstores import FAISS
-from langchain.chains import create_retrieval_chain
-from langchain.chains.combine_documents import create_stuff_documents_chain
-from langchain_core.prompts import ChatPromptTemplate
+from langchain_ollama.embeddings import OllamaEmbeddings
 
 # --- CONFIGURATION ---
-# Assurez-vous que le fichier PDF est dans le même dossier que le script
-PDF_PATH = "data/GUIDE_SOLIDARITE_2020-web-2.pdf"
+DATA_FOLDER = "data"
 FAISS_INDEX_PATH = "faiss_index"
-# Nom des modèles Ollama que nous avons téléchargés
-LLM_MODEL = "mistral"
 EMBEDDING_MODEL = "nomic-embed-text"
 
 
-def create_rag_chain():
+def clean_text(text: str) -> str:
     """
-    Cette fonction met en place toute la chaîne RAG et la retourne.
+    Nettoie le texte extrait des PDF en supprimant les artefacts courants.
     """
-    # 1. Initialiser les modèles depuis Ollama
-    # Le LLM qui va générer les réponses
-    llm = OllamaLLM(model=LLM_MODEL)
+    # Remplace les artefacts uniXXXX par un espace
+    text = re.sub(r"uni[0-9a-fA-F]{4}", " ", text)
+
+    # Remplace les espaces insécables et autres espaces spéciaux par un espace normal
+    text = text.replace("\u00a0", " ")
+
+    # Remplace les retours à la ligne et tabulations multiples par un seul espace
+    text = re.sub(r"\s+", " ", text)
+
+    # Gère les césures de mots en fin de ligne (ex: "explo- ration")
+    text = text.replace("-\n", "")
+
+    return text.strip()
+
+
+def build_index():
+    st.set_page_config(page_title="Construction de l'Index", page_icon="🛠️")
+    st.title("🛠️ Construction de la base de connaissance de HumanAI")
+
+    all_pages = []
+    pdf_files = [f for f in os.listdir(DATA_FOLDER) if f.endswith(".pdf")]
+
+    if not pdf_files:
+        st.error(f"Aucun fichier PDF trouvé dans le dossier '{DATA_FOLDER}'.")
+        st.stop()
+
+    st.info(f"Début du chargement de {len(pdf_files)} document(s) PDF...")
+
+    progress_bar = st.progress(0, text="Chargement des documents...")
+    for i, pdf_file in enumerate(pdf_files):
+        file_path = os.path.join(DATA_FOLDER, pdf_file)
+        st.write(f"Chargement de : `{pdf_file}`")
+        loader = PyPDFLoader(file_path=file_path)
+        pages = loader.load()
+
+        # On boucle sur chaque page chargée et on nettoie son contenu
+        for page in pages:
+            page.page_content = clean_text(page.page_content)
+
+        all_pages.extend(pages)
+        progress_bar.progress((i + 1) / len(pdf_files), text=f"Chargé : {pdf_file}")
+
+    st.success(
+        f"Tous les documents ont été chargés et nettoyés. Pages : {len(all_pages)}"
+    )
+
+    st.info("Découpage des documents en morceaux (chunks)...")
+    text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)
+    chunks = text_splitter.split_documents(all_pages)
+    st.success(f"Découpé en {len(chunks)} morceaux (chunks).")
+
+    st.info("Création des embeddings et construction de l'index FAISS...")
+    st.warning("Cette étape peut prendre du temps. Veuillez patienter.")
+
     embeddings = OllamaEmbeddings(model=EMBEDDING_MODEL)
 
-    if os.path.exists(FAISS_INDEX_PATH):
-        print("Chargement de la base de données vectorielle existante...")
-        vector_store = FAISS.load_local(
-            FAISS_INDEX_PATH, embeddings, allow_dangerous_deserialization=True
-        )
-        print("Base de données chargée avec succès.")
-    else:
-        # Si elle n'existe pas, on suit le processus de création initial
-        print("Création d'une nouvelle base de données vectorielle...")
-
-        # Charger le document PDF
-        print(f"Chargement du document PDF depuis : {PDF_PATH}")
-        if not os.path.exists(PDF_PATH):
-            raise FileNotFoundError(
-                f"Le fichier PDF n'a pas été trouvé à l'emplacement : {PDF_PATH}"
-            )
-
-        loader = PyPDFLoader(file_path=PDF_PATH)
-        documents = loader.load()
-        print(f"Le document a été chargé. Nombre de pages : {len(documents)}")
-
-        # Découper le document
-        text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=1000, chunk_overlap=100
-        )
-        chunks = text_splitter.split_documents(documents)
-        print(f"Le document a été découpé en {len(chunks)} morceaux (chunks).")
-
-        # Créer la base de données et la sauvegarder
+    with st.spinner("Vectorisation des chunks et création de l'index..."):
         vector_store = FAISS.from_documents(documents=chunks, embedding=embeddings)
-        vector_store.save_local(FAISS_INDEX_PATH)
-        print(
-            f"Base de données créée et sauvegardée dans le dossier '{FAISS_INDEX_PATH}'."
-        )
 
-    # Le reste de la fonction est inchangé
-    retriever = vector_store.as_retriever()
+    st.info(f"Sauvegarde de l'index dans le dossier '{FAISS_INDEX_PATH}'...")
+    if os.path.exists(FAISS_INDEX_PATH):
+        shutil.rmtree(FAISS_INDEX_PATH)
+    vector_store.save_local(FAISS_INDEX_PATH)
 
-    prompt_template = """
-    Tu es un assistant spécialisé dans le "Guide de la Solidarité 2020" de la ville de Paris.
-    Réponds à la question de l'utilisateur de manière claire et structurée en te basant EXCLUSIVEMENT sur les informations fournies dans le contexte.
-    Ne mentionne pas l'existence du "contexte" dans ta réponse. Agis comme si tu connaissais cette information par cœur.
-    Si l'information n'est pas présente, réponds poliment que tu ne disposes pas de cette information dans le guide.
-
-    Contexte: 
-    {context}
-
-    Question: 
-    {input}
-
-    Réponse utile et structurée:
-    """
-    prompt = ChatPromptTemplate.from_template(prompt_template)
-
-    document_chain = create_stuff_documents_chain(llm, prompt)
-    retrieval_chain = create_retrieval_chain(retriever, document_chain)
-
-    return retrieval_chain
-
-
-def main():
-    """
-    Fonction principale pour lancer le chatbot interactif.
-    """
-    print("Initialisation du chatbot RAG...")
-    try:
-        rag_chain = create_rag_chain()
-        print("\n--- Chatbot Handicap Paris 2020 ---")
-        print("Bonjour ! Posez-moi une question sur le Guide de la Solidarité 2020.")
-        print("Tapez 'quitter' pour arrêter le programme.")
-
-        while True:
-            # 8. Boucle interactive pour poser des questions
-            user_input = input("\nVotre question: ")
-            if user_input.lower() == "quitter":
-                print("Au revoir !")
-                break
-
-            # Invocation de la chaîne RAG avec la question de l'utilisateur
-            response = rag_chain.invoke({"input": user_input})
-
-            # Affichage de la réponse
-            print("\nRéponse:")
-            print(response["answer"])
-
-    except Exception as e:
-        print(f"\nUne erreur est survenue: {e}")
+    st.balloons()
+    st.success(
+        "🎉 L'index a été reconstruit avec du texte propre ! Vous pouvez lancer `app.py`."
+    )
 
 
 if __name__ == "__main__":
-    main()
+    build_index()
