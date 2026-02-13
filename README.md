@@ -1,4 +1,4 @@
-# HumanAI 🤝
+# 🤝 HumanAI - AI for People in Need 
 
 Un chatbot RAG (Retrieval-Augmented Generation) pour l'aide aux personnes en situation de précarité en France. L'objectif de HumanAI est de fournir un accès rapide, sûr et vérifiable à des informations cruciales contenues dans des guides de solidarité.
 
